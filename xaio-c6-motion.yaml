@@ -1,0 +1,284 @@
+esphome:
+  name: xaio-c6-motion
+  friendly_name: xaio-c6-motion
+  name_add_mac_suffix: False
+  platformio_options:
+    board_build.flash_mode: dio
+    # Workaround: ESPHome 2026.5.1 uart_component_esp_idf.cpp has an implicit
+    # uint8_t -> uart_port_t cast that GCC 14.2 (ESP-IDF 5.5.4 toolchain) rejects.
+    # -fpermissive downgrades that hard error to a warning until ESPHome patches it.
+    build_flags: "-fpermissive"
+  project:
+    name: Xaio.c6-motion
+    version: 1.0
+  on_boot:
+    - priority: 1000
+      then:
+        - lambda: |-
+            gpio_set_direction(GPIO_NUM_0, GPIO_MODE_OUTPUT);
+            gpio_set_level(GPIO_NUM_0, 0);
+            vTaskDelay(pdMS_TO_TICKS(100));
+    - priority: 100
+      then:
+        lambda: |-
+          id(cpu_speed) = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+
+logger:
+  # level: VERY_VERBOSE
+  # level: DEBUG
+
+preferences:
+  flash_write_interval: 5s
+
+esp32:
+  board: seeed_xiao_esp32c6
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+globals:
+  - id: cpu_speed
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: last_update_ld2450
+    type: unsigned long
+    restore_value: no
+    initial_value: '0'
+  - id: init_zone_publish
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: last_illuminance
+    type: float
+    restore_value: no
+    initial_value: "-1"
+
+improv_serial:
+
+debug:
+  update_interval: 30s
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+safe_mode:
+  disabled: true
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: LIGHT
+  reboot_timeout: 10min
+  ap:
+    ssid: "Xaio C6 Motion Fallback Hotspot"
+    password: !secret ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "ESP Reset Reason"
+      icon: mdi:anchor
+      disabled_by_default: True
+  - platform: wifi_info
+    ip_address:
+      name: ESP IP Address
+      entity_category: "diagnostic"
+      disabled_by_default: True
+      icon: mdi:ip-network
+    mac_address:
+      name: ESP MAC
+      entity_category: "diagnostic"
+      icon: mdi:ip-network
+      disabled_by_default: True
+  - platform: ld2412
+    version:
+      name: LD2412S FM Version
+      id: ld2412_fm_version
+    mac_address:
+      name: LD2412S Mac
+      id: ld2412_mac
+
+binary_sensor:
+  - platform: status
+    name: Online
+    id: ink_ha_connected
+  - platform: ld2412
+    has_target:
+      name: Presence
+    has_moving_target:
+      name: Moving Target
+    has_still_target:
+      name: Still Target
+
+sensor:
+  - platform: template
+    name: "ESP CPU Speed"
+    accuracy_decimals: 0
+    icon: mdi:cpu-32-bit
+    unit_of_measurement: Mhz
+    disabled_by_default: True
+    lambda: |-
+      return (id(cpu_speed));
+    entity_category: "diagnostic"
+    update_interval: 600s
+  - platform: internal_temperature
+    id: sys_esp_temperature
+    name: ESP Temperature
+    update_interval: 45s
+    entity_category: "diagnostic"
+  - platform: uptime
+    name: ESP Uptime
+    id: sys_uptime
+    update_interval: 60s
+  - platform: wifi_signal
+    name: RSSI
+    id: wifi_signal_db
+    update_interval: 60s
+    entity_category: "diagnostic"
+  - platform: template
+    id: esp_memory
+    icon: mdi:memory
+    name: ESP Free Memory
+    lambda: return heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
+    unit_of_measurement: 'kB'
+    state_class: measurement
+    entity_category: "diagnostic"
+    update_interval: 60s
+  - platform: ld2412
+    moving_distance:
+      name: Moving Distance
+      id: moving_distance
+    still_distance:
+      name: Still Distance
+      id: still_distance
+    moving_energy:
+      name: Move Energy
+    still_energy:
+      name: Still Energy
+    light:
+      name: LD2412S Light
+      entity_category: diagnostic
+  - platform: bh1750
+    name: "BH1750 Illuminance"
+    address: 0x23
+    update_interval: 1s
+
+switch:
+  - platform: factory_reset
+    name: "L13 Factory Reset"
+    disabled_by_default: True
+    icon: mdi:heart-broken
+    entity_category: diagnostic
+  - platform: ld2412
+    bluetooth:
+      name: "LD2412S Bluetooth"
+      icon: mdi:bluetooth
+      entity_category: "config"
+
+light:
+  # Onboard yellow user LED of the XIAO ESP32-C6 is on GPIO15
+  # (was GPIO13 placeholder on the C3 config). Kept internal + ALWAYS_OFF
+  # to match prior behavior.
+  - platform: status_led
+    name: sys_status
+    pin:
+      number: GPIO15
+      ignore_pin_validation_error: True
+    internal: True
+    restore_mode: ALWAYS_OFF
+  - platform: binary
+    name: "Red Info Light"
+    output: board_info_ed
+    entity_category: diagnostic
+    restore_mode: ALWAYS_OFF
+
+time:
+  - platform: sntp
+    id: time_now
+
+output:
+  # Red info LED on the L13 PCB is wired to the D10 pad of the XIAO socket.
+  # D10 = GPIO10 on XIAO C3, but GPIO18 on XIAO C6.
+  - platform: gpio
+    id: board_info_ed
+    pin:
+      number: GPIO18
+
+esp32_improv:
+  authorizer: none
+  on_start:
+    then:
+      - logger.log: "Improv awaiting authorization/authorized"
+  on_provisioned:
+    then:
+      - logger.log: "Improv provisioned"
+  on_provisioning:
+    then:
+      - logger.log: "Improv provisioning"
+  on_stop:
+    then:
+      - logger.log: "Improv stopped"
+
+button:
+  - platform: restart
+    icon: mdi:power-cycle
+    name: "ESP Reboot"
+    entity_category: diagnostic
+  - platform: ld2412
+    restart:
+      name: "LD2412S Reboot"
+      icon: mdi:radar
+      entity_category: "config"
+    factory_reset:
+      name: "LD2412S Factory Reset"
+      icon: mdi:restart
+      entity_category: "config"
+    query_params:
+      name: "LD2412S Query Params"
+      icon: mdi:magnify
+      entity_category: "config"
+      disabled_by_default: True
+
+uart:
+  id: uart_bus
+  # LD2412 UART is on the D6 (TX) / D7 (RX) pads of the XIAO socket.
+  # D6 = GPIO21, D7 = GPIO20 on XIAO C3.
+  # D6 = GPIO16, D7 = GPIO17 on XIAO C6.
+  tx_pin:
+    number: GPIO16
+    mode:
+      input: true
+      pullup: true
+  rx_pin:
+    number: GPIO17
+    mode:
+      input: true
+      pullup: true
+  baud_rate: 115200
+  parity: NONE
+  stop_bits: 1
+  data_bits: 8
+
+i2c:
+  # BH1750 sits on the D4 (SDA) / D5 (SCL) pads of the XIAO socket.
+  # D4 = GPIO6, D5 = GPIO7 on XIAO C3.
+  # D4 = GPIO22, D5 = GPIO23 on XIAO C6.
+  sda: 22
+  scl: 23
+  scan: True
+
+ld2412:
+  id: ld2412s_radar
+  uart_id: uart_bus
